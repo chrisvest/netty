@@ -141,6 +141,10 @@ public class StompSubframeDecoder extends ByteToMessageDecoder {
                     stompHeadersSubframe = null;
                     out.add(frame);
                     state = State.BAD_FRAME;
+                    // The failure may have happened before any byte was consumed, e.g. when a line is rejected while
+                    // it is still incomplete. Everything that follows is dropped in BAD_FRAME anyway, and
+                    // ByteToMessageDecoder requires that decoding a message consumed input.
+                    in.skipBytes(actualReadableBytes());
                     return;
                 }
                 break;
@@ -326,19 +330,19 @@ public class StompSubframeDecoder extends ByteToMessageDecoder {
 
         @Override
         public boolean process(byte nextByte) throws Exception {
-            if (nextByte == StompConstants.CR) {
-                interim = 0;
-                nextRead = false;
-                ++lineLength;
-                return true;
-            }
-
             if (nextByte == StompConstants.LF) {
                 return false;
             }
 
+            // Also count CR so a line that only consists of CR bytes can't bypass the limit.
             if (++lineLength > maxLineLength) {
                 throw new TooLongFrameException("An STOMP line is larger than " + maxLineLength + " bytes.");
+            }
+
+            if (nextByte == StompConstants.CR) {
+                interim = 0;
+                nextRead = false;
+                return true;
             }
 
             // 1 byte   -   0xxxxxxx                    -  7 bits
@@ -436,7 +440,8 @@ public class StompSubframeDecoder extends ByteToMessageDecoder {
                     } else {
                         name = StringUtil.EMPTY_STRING;
                     }
-                } else {
+                } else if (shouldUnescape) {
+                    // CONNECT and CONNECTED header values do not escape colons (STOMP 1.2, Value Encoding).
                     valid = false;
                 }
             }
